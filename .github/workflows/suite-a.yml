@@ -1,0 +1,88 @@
+name: suite-a
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'Commit SHA or branch on elqady98/delivery-marketplace-laravel-ci'
+        required: true
+        type: string
+      engine:
+        description: 'Database engine (mysql or sqlite)'
+        required: false
+        default: 'mysql'
+        type: choice
+        options:
+          - mysql
+          - sqlite
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      mysql:
+        image: mysql:8
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: testing
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - name: Checkout target commit
+        uses: actions/checkout@v4
+        with:
+          repository: elqady98/delivery-marketplace-laravel-ci
+          ref: ${{ inputs.sha }}
+          token: ${{ secrets.SRC_PAT }}
+
+      - name: Setup PHP 8.4
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: mbstring, intl, pdo_mysql, pdo_sqlite, bcmath, gd, zip, imagick
+          coverage: none
+
+      - name: Install Composer dependencies
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: Build frontend assets
+        run: npm ci --no-audit --no-fund && npm run build
+
+      - name: Prepare environment
+        run: |
+          cp .env.example .env
+          php artisan key:generate --no-interaction
+
+      - name: Run full test suite (MySQL)
+        if: inputs.engine == 'mysql'
+        env:
+          OTLBX_ALLOW_MYSQL_TESTS: '1'
+          DB_CONNECTION: mysql
+          DB_HOST: 127.0.0.1
+          DB_PORT: '3306'
+          DB_DATABASE: testing
+          DB_USERNAME: root
+          DB_PASSWORD: root
+          CACHE_STORE: array
+          QUEUE_CONNECTION: sync
+          SESSION_DRIVER: array
+          MAIL_MAILER: array
+        run: php artisan test --compact
+
+      - name: Run full test suite (SQLite)
+        if: inputs.engine == 'sqlite'
+        env:
+          DB_CONNECTION: sqlite
+          DB_DATABASE: ':memory:'
+          CACHE_STORE: array
+          QUEUE_CONNECTION: sync
+          SESSION_DRIVER: array
+          MAIL_MAILER: array
+        run: php artisan test --compact
