@@ -96,5 +96,11 @@ jobs:
           jq -c '[.failures | group_by(.kind)[] | {(.[0].kind): length}] | add // {}' "$RUNNER_TEMP/$app.summary.json"
           echo "--- behaviour failures, stable order (file <TAB> test <TAB> first error line) ---"
           jq -r '[.failures[] | select(.kind=="behaviour")] | sort_by(.file, .name)[] | "\(.file)\t\(.name)\t\(.error)"' "$RUNNER_TEMP/$app.summary.json"
-          echo "--- compile/load failures ---"
+          echo "--- compile/load failures: the tests behind them are UNKNOWN, not passing ---"
           jq -r '.failures[] | select(.kind=="compile") | "\(.file)\t\(.name)\t\(.error)"' "$RUNNER_TEMP/$app.summary.json"
+          jq -r '.failures[] | select(.kind=="compile") | .file' "$RUNNER_TEMP/$app.summary.json" | while read -r f; do
+            [ -n "$f" ] || continue
+            case "$f" in mobile/*) p="$GITHUB_WORKSPACE/$f" ;; *) p="$f" ;; esac
+            n=$(grep -cE '(^|[^A-Za-z0-9_])(test|testWidgets)\(' "$p" 2>/dev/null || true)
+            echo "HIDDEN_BY_COMPILE $f ${n:-?} test declarations not measured"
+          done
