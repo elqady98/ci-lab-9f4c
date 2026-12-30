@@ -73,7 +73,8 @@ jobs:
                   elif ($t | test("Cairo|Arabic faces|font coverage|without the Arabic"; "i")) then "font"
                   else "behaviour" end;
               def where($id; $t):
-                ([ $t | match("mobile/apps/[A-Za-z0-9_/.-]+_test\\.dart"; "g") ] | if length > 0 then .[-1].string else ($s[$id].url // "") end);
+                ([ $t | match("mobile/apps/[A-Za-z0-9_/.-]+_test\\.dart"; "g") ] | if length > 0 then .[-1].string
+                 else (($s[$id].url // "") | sub("^file://"; "") | sub("^.*?/mobile/"; "mobile/")) end);
               {
                 done_event: ([.[] | select(.type=="done")] | length),
                 total:    ([$d[] | select((.hidden//false)==false)] | length),
@@ -93,7 +94,7 @@ jobs:
           jq -c '{done_event,total,passed,failed,skipped}' "$RUNNER_TEMP/$app.summary.json"
           echo "--- failures by kind ---"
           jq -c '[.failures | group_by(.kind)[] | {(.[0].kind): length}] | add // {}' "$RUNNER_TEMP/$app.summary.json"
-          echo "--- behaviour failures (file | test | first error line) ---"
-          jq -r '.failures[] | select(.kind=="behaviour") | "\(.file)\t\(.name)\t\(.error)"' "$RUNNER_TEMP/$app.summary.json"
+          echo "--- behaviour failures, stable order (file <TAB> test <TAB> first error line) ---"
+          jq -r '[.failures[] | select(.kind=="behaviour")] | sort_by(.file, .name)[] | "\(.file)\t\(.name)\t\(.error)"' "$RUNNER_TEMP/$app.summary.json"
           echo "--- compile/load failures ---"
           jq -r '.failures[] | select(.kind=="compile") | "\(.file)\t\(.name)\t\(.error)"' "$RUNNER_TEMP/$app.summary.json"
