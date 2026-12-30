@@ -67,6 +67,10 @@ jobs:
               | group_by(.testID)
               | map({key:(.[0].testID|tostring), value:(map(.error // "") | join("\n---\n"))})
               | from_entries) as $e
+            | (map(select(.type=="print"))
+              | group_by(.testID)
+              | map({key:(.[0].testID|tostring), value:(map(.message // "") | join("\n") | split("\n") | .[-18:] | join("\n"))})
+              | from_entries) as $p
             | [ .[] | select(.type=="testDone") ] as $d
             | {
                 done_event: ([.[] | select(.type=="done")] | length),
@@ -77,7 +81,7 @@ jobs:
                 failures: [ $d[] | select((.hidden//false)==false and (.skipped//false)==false and (.result=="failure" or .result=="error"))
                             | { name: ($s[(.testID|tostring)].name // "?"),
                                 file: (($s[(.testID|tostring)].url // "") | sub("^file://"; "") | sub("^.*?/mobile/"; "mobile/")),
-                                error: (($e[(.testID|tostring)] // "") | split("\n")[:16] | join("\n")) } ]
+                                error: ((($p[(.testID|tostring)] // "") + "\n" + ($e[(.testID|tostring)] // "")) | split("\n") | map(select(length>0)) | .[-22:] | join("\n")) } ]
               }' "$RUNNER_TEMP/$app.ndjson" > "$RUNNER_TEMP/$app.cases.json"
 
           echo "--- counts ---"
