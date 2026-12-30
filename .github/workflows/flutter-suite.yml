@@ -1,14 +1,15 @@
 name: flutter-suite
 
-# Measurement only: runs the three Flutter app suites on Linux and prints
-# per-app counts plus every failing test. Nothing is built, no golden is
-# regenerated, and the target repository is only read.
+# Measurement only: runs the three Flutter app suites on Linux, prints
+# per-app counts, and splits the failures into golden/screenshot, font
+# coverage, compile/load, and behaviour assertions. Nothing is built, no
+# golden is regenerated, and the target repository is only read.
 
 on:
   workflow_dispatch:
     inputs:
       sha:
-        description: 'Commit SHA or branch on elqady98/delivery-marketplace-laravel-ci'
+        description: 'Full 40-char SHA on elqady98/delivery-marketplace-laravel-ci'
         required: true
         type: string
 
@@ -37,13 +38,6 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Flutter version
-        run: flutter --version
-
-      - name: Golden-file inventory (files calling matchesGoldenFile)
-        run: |
-          grep -rl "matchesGoldenFile" "mobile/apps/${{ matrix.app }}/test" --include='*_test.dart' | sort || true
-
       - name: Run suite
         run: |
           set -uo pipefail
@@ -55,32 +49,51 @@ jobs:
           rc=$?
           set -e
           echo "flutter test exit code: $rc (124 = timeout)"
-          echo "--- stderr tail ---"
-          tail -20 "$RUNNER_TEMP/$app.err" || true
+          tail -10 "$RUNNER_TEMP/$app.err" || true
           grep -E '^\{' "$RUNNER_TEMP/$app.json" > "$RUNNER_TEMP/$app.ndjson" || true
-          echo "--- events: $(wc -l < "$RUNNER_TEMP/$app.ndjson") ---"
 
           jq -s '
             (map(select(.type=="testStart"))
               | map({key:(.test.id|tostring), value:{name:(.test.name // ""), url:(.test.url // "")}})
               | from_entries) as $s
             | (map(select(.type=="error"))
-              | map({key:(.testID|tostring), value:((.error // "") | split("\n")[0])})
+              | group_by(.testID)
+              | map({key:(.[0].testID|tostring), value:(map(.error // "") | join("\n"))})
               | from_entries) as $e
+            | (map(select(.type=="print"))
+              | group_by(.testID)
+              | map({key:(.[0].testID|tostring), value:(map(.message // "") | join("\n"))})
+              | from_entries) as $p
             | [ .[] | select(.type=="testDone") ] as $d
-            | {
+            | def txt($id): (($p[$id] // "") + "\n" + ($e[$id] // ""));
+              def kind($id; $name):
+                (txt($id)) as $t
+                | if ($name | startswith("loading ")) then "compile"
+                  elif ($t | test("Pixel test failed|golden file|does not match the golden"; "i")) then "golden"
+                  elif ($t | test("Cairo|Arabic faces|font coverage|without the Arabic"; "i")) then "font"
+                  else "behaviour" end;
+              def where($id; $t):
+                ([ $t | match("mobile/apps/[A-Za-z0-9_/.-]+_test\\.dart"; "g") ] | if length > 0 then .[-1].string else ($s[$id].url // "") end);
+              {
                 done_event: ([.[] | select(.type=="done")] | length),
                 total:    ([$d[] | select((.hidden//false)==false)] | length),
                 passed:   ([$d[] | select((.hidden//false)==false and (.skipped//false)==false and .result=="success")] | length),
                 failed:   ([$d[] | select((.hidden//false)==false and (.skipped//false)==false and (.result=="failure" or .result=="error"))] | length),
                 skipped:  ([$d[] | select((.hidden//false)==false and (.skipped//false)==true)] | length),
                 failures: [ $d[] | select((.hidden//false)==false and (.skipped//false)==false and (.result=="failure" or .result=="error"))
-                            | { name: ($s[(.testID|tostring)].name // "?"),
-                                file: (($s[(.testID|tostring)].url // "") | sub("^file://"; "") | sub("^.*?/mobile/"; "mobile/")),
-                                error: ($e[(.testID|tostring)] // "") } ]
+                            | .testID as $id
+                            | ($s[($id|tostring)].name // "?") as $n
+                            | { name: $n,
+                                file: where(($id|tostring); txt(($id|tostring))),
+                                kind: kind(($id|tostring); $n),
+                                error: (txt(($id|tostring)) | split("\n") | map(select(length>0)) | .[0:4] | join(" | ")) } ]
               }' "$RUNNER_TEMP/$app.ndjson" > "$RUNNER_TEMP/$app.summary.json"
 
-          echo "--- summary ---"
-          cat "$RUNNER_TEMP/$app.summary.json"
-          echo "--- failing tests: file <TAB> name <TAB> first error line ---"
-          jq -r '.failures[] | "\(.file)\t\(.name)\t\(.error)"' "$RUNNER_TEMP/$app.summary.json"
+          echo "--- counts ---"
+          jq -c '{done_event,total,passed,failed,skipped}' "$RUNNER_TEMP/$app.summary.json"
+          echo "--- failures by kind ---"
+          jq -c '[.failures | group_by(.kind)[] | {(.[0].kind): length}] | add // {}' "$RUNNER_TEMP/$app.summary.json"
+          echo "--- behaviour failures (file | test | first error line) ---"
+          jq -r '.failures[] | select(.kind=="behaviour") | "\(.file)\t\(.name)\t\(.error)"' "$RUNNER_TEMP/$app.summary.json"
+          echo "--- compile/load failures ---"
+          jq -r '.failures[] | select(.kind=="compile") | "\(.file)\t\(.name)\t\(.error)"' "$RUNNER_TEMP/$app.summary.json"
