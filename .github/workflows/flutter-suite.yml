@@ -1,0 +1,86 @@
+name: flutter-suite
+
+# Measurement only: runs the three Flutter app suites on Linux and prints
+# per-app counts plus every failing test. Nothing is built, no golden is
+# regenerated, and the target repository is only read.
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'Commit SHA or branch on elqady98/delivery-marketplace-laravel-ci'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [customer, driver, admin]
+    steps:
+      - name: Checkout target commit
+        uses: actions/checkout@v4
+        with:
+          repository: elqady98/delivery-marketplace-laravel-ci
+          ref: ${{ inputs.sha }}
+          token: ${{ secrets.SRC_PAT }}
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.1"
+          channel: stable
+          cache: true
+
+      - name: Flutter version
+        run: flutter --version
+
+      - name: Golden-file inventory (files calling matchesGoldenFile)
+        run: |
+          grep -rl "matchesGoldenFile" "mobile/apps/${{ matrix.app }}/test" --include='*_test.dart' | sort || true
+
+      - name: Run suite
+        run: |
+          set -uo pipefail
+          app="${{ matrix.app }}"
+          cd "mobile/apps/$app"
+          flutter pub get
+          set +e
+          timeout 2700 flutter test --reporter json > "$RUNNER_TEMP/$app.json" 2> "$RUNNER_TEMP/$app.err"
+          rc=$?
+          set -e
+          echo "flutter test exit code: $rc (124 = timeout)"
+          echo "--- stderr tail ---"
+          tail -20 "$RUNNER_TEMP/$app.err" || true
+          grep -E '^\{' "$RUNNER_TEMP/$app.json" > "$RUNNER_TEMP/$app.ndjson" || true
+          echo "--- events: $(wc -l < "$RUNNER_TEMP/$app.ndjson") ---"
+
+          jq -s '
+            (map(select(.type=="testStart"))
+              | map({key:(.test.id|tostring), value:{name:(.test.name // ""), url:(.test.url // "")}})
+              | from_entries) as $s
+            | (map(select(.type=="error"))
+              | map({key:(.testID|tostring), value:((.error // "") | split("\n")[0])})
+              | from_entries) as $e
+            | [ .[] | select(.type=="testDone") ] as $d
+            | {
+                done_event: ([.[] | select(.type=="done")] | length),
+                total:    ([$d[] | select((.hidden//false)==false)] | length),
+                passed:   ([$d[] | select((.hidden//false)==false and (.skipped//false)==false and .result=="success")] | length),
+                failed:   ([$d[] | select((.hidden//false)==false and (.skipped//false)==false and (.result=="failure" or .result=="error"))] | length),
+                skipped:  ([$d[] | select((.hidden//false)==false and (.skipped//false)==true)] | length),
+                failures: [ $d[] | select((.hidden//false)==false and (.skipped//false)==false and (.result=="failure" or .result=="error"))
+                            | { name: ($s[(.testID|tostring)].name // "?"),
+                                file: (($s[(.testID|tostring)].url // "") | sub("^file://"; "") | sub("^.*?/mobile/"; "mobile/")),
+                                error: ($e[(.testID|tostring)] // "") } ]
+              }' "$RUNNER_TEMP/$app.ndjson" > "$RUNNER_TEMP/$app.summary.json"
+
+          echo "--- summary ---"
+          cat "$RUNNER_TEMP/$app.summary.json"
+          echo "--- failing tests: file <TAB> name <TAB> first error line ---"
+          jq -r '.failures[] | "\(.file)\t\(.name)\t\(.error)"' "$RUNNER_TEMP/$app.summary.json"
